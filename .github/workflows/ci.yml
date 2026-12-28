@@ -25,11 +25,24 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
+      - name: Cache Conda packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/conda-pkgs
+          key: conda-pkgs-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('environment.yml') }}
+
+      - name: Cache pip downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-v1-${{ runner.os }}-${{ runner.arch }}-py311-${{ hashFiles('environment.yml', 'setup.py') }}
+
       - name: Set up Miniconda
         uses: conda-incubator/setup-miniconda@v3
         with:
           activate-environment: emcraft
           python-version: "3.11"
+          pkgs-dirs: ${{ runner.temp }}/conda-pkgs
 
       - name: Install Conda dependencies
         shell: bash
