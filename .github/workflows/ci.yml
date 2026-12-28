@@ -1,9 +1,3 @@
-# .github/workflows/ci.yml
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
 name: build
 
 on:
@@ -12,69 +6,97 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
     env:
       CLONE_PATH: ./external_repo
+      PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+    outputs:
+      pages_artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}
 
     steps:
-    #- name: Install system deps
-    #  run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev build-essential
+      - name: Checkout repo
+        uses: actions/checkout@v4
 
-    - name: Checkout repo
-      uses: actions/checkout@v4
+      - name: Set up Miniconda
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          activate-environment: emcraft
+          python-version: "3.11"
 
-    - name: Set up Miniconda
-      uses: conda-incubator/setup-miniconda@v3
-      with:
-        environment-file: environment.yml
-        activate-environment: emcraft
-        python-version: "3.11"
-        use-mamba: true
+      - name: Install Conda dependencies
+        shell: bash -el {0}
+        run: |
+          set -o pipefail
+          log_file=$(mktemp)
+          trap 'rm -f "$log_file"' EXIT
 
-    - name: Install EMCrafter
-      shell: bash -l {0}
-      run: |
-        pip install -e .
-    
-    - name: Clone External
-      shell: bash -l {0}
-      run: |
-        git clone https://github.com/cryoem/eman2.git $CLONE_PATH
+          for attempt in 1 2 3; do
+            if conda env update --name emcraft --file environment.yml 2>&1 | tee "$log_file"; then
+              exit 0
+            else
+              status=$?
+            fi
 
-    - name: Run Pytest
-      shell: bash -l {0}
-      run: |
-        pytest tests/tutorial/test_tutorial_scripts.py
-    
-    - name: Build Docs
-      shell: bash -l {0}
-      run: |
-        cd docs
-        make html
+            if [[ "$attempt" == 3 ]] ||
+              ! grep -Eq 'HTTP 403.*https://conda\.anaconda\.org/cryoem/[^[:space:]]*repodata' "$log_file"; then
+              exit "$status"
+            fi
 
-    # Required by GitHub Pages
-    - name: Setup Pages
-      uses: actions/configure-pages@v4
-    
-    # Upload static site
-    - name: Upload documentation artifact
-      uses: actions/upload-pages-artifact@v3
-      with:
-        path: docs/build/html
-    
-    # Deploy to GitHub Pages
-    - name: Deploy to GitHub Pages
-      if: ${{ github.ref_name == 'main' && github.event_name == 'push' }}
-      uses: actions/deploy-pages@v4
+            delay=$((attempt * 15))
+            echo "::warning::CryoEM returned HTTP 403. Retrying Conda in ${delay}s."
+            sleep "$delay"
+          done
 
-    #- name: Deploy Docs
-    #  if: ${{ github.event_name == 'push' && github.ref_name == 'main' }}
-    #  shell: bash -l {0}
-    #  run: |
-    #    pip install ghp-import
-    #    git config --global user.name "${GITHUB_ACTOR}"
-    #    git config --global user.email "${GITHUB_ACTOR}@users.noreply.github.com"
-    #    cd docs
-    #    ghp-import -n -f -p build/html
+      - name: Install EMCrafter
+        shell: bash -el {0}
+        run: pip install -e .
+
+      - name: Clone External
+        shell: bash -el {0}
+        run: git clone https://github.com/cryoem/eman2.git "$CLONE_PATH"
+
+      - name: Run Pytest
+        shell: bash -el {0}
+        run: pytest tests/tutorial/test_tutorial_scripts.py
+
+      - name: Build Docs
+        shell: bash -el {0}
+        run: |
+          make -C docs html
+          test -s docs/build/html/index.html
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v4
+
+      - name: Upload documentation artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          name: ${{ env.PAGES_ARTIFACT_NAME }}
+          path: docs/build/html
+          retention-days: 7
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.build.outputs.pages_artifact_name }}
