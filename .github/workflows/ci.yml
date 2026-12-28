@@ -32,15 +32,16 @@ jobs:
           python-version: "3.11"
 
       - name: Install Conda dependencies
-        shell: bash -el {0}
+        shell: bash
         run: |
-          set -o pipefail
+          conda --version
+          conda config --show solver
           log_file=$(mktemp)
           trap 'rm -f "$log_file"' EXIT
 
           for attempt in 1 2 3; do
             if conda env update --name emcraft --file environment.yml 2>&1 | tee "$log_file"; then
-              exit 0
+              break
             else
               status=$?
             fi
